@@ -176,7 +176,12 @@ export class SubAgents {
     entry.done = (async () => {
       let free: (() => void) | undefined
       try {
-        if (top) free = await this.slots!.acquire(controller.signal)
+        if (top) {
+          const queued = this.slots!.full
+          if (queued) hooks.onEvent({ kind: 'agent_wait', agentId: id, waiting: true })
+          free = await this.slots!.acquire(controller.signal)
+          if (queued) hooks.onEvent({ kind: 'agent_wait', agentId: id, waiting: false })
+        }
         info.finalText = await runLoop({
           agentId: id, model: read(this.o.model), adapter: this.o.adapter, sem, hooks, tools,
           signal: controller.signal,

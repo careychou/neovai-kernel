@@ -74,7 +74,7 @@ export function SubAgentBody({ t }: { t: ToolItem }) {
   const technical = useContext(Technical)
   return (
     <div className="cv-agent">
-      {a.items.length === 0 && a.status === 'running' && <div className="cv-detail-note">Starting…</div>}
+      {a.items.length === 0 && a.status === 'running' && <div className="cv-detail-note">{a.waiting ? 'Waiting in queue…' : 'Starting…'}</div>}
       <MessageList items={a.items} Markdown={Markdown} technical={technical} />
       {a.status === 'cancelled' && <div className="cv-detail-note">Stopped</div>}
       {a.status === 'failed' && t.output && <div className="cv-error">{t.output.replace(/^Sub-agent failed: /, '')}</div>}

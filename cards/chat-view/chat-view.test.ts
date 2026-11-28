@@ -280,6 +280,15 @@ describe('sub-agents in the chat', () => {
     expect(groupState(items as ToolItem[]).running).toBe(true)
   })
 
+  it('marks a queued sub-agent as waiting until it gets a place', () => {
+    const start = flow().slice(0, 4)
+    const waiting = [...start, ev('a2', { kind: 'agent_wait', waiting: true })].reduce<Item[]>((s, e) => applyEvent(s, e as AgentEvent), [])
+    expect((waiting[1] as ToolItem).agent!.waiting).toBe(true)
+    expect((waiting[0] as ToolItem).agent!.waiting).toBeUndefined()
+    const placed = [...start, ev('a2', { kind: 'agent_wait', waiting: true }), ev('a2', { kind: 'agent_wait', waiting: false })].reduce<Item[]>((s, e) => applyEvent(s, e as AgentEvent), [])
+    expect((placed[1] as ToolItem).agent!.waiting).toBe(false)
+  })
+
   it('a stopped sub-agent marks its step as failed once its tool returns', () => {
     const items = [...flow('cancelled'), ev('main', { kind: 'tool_end', callId: 't1', name: 'task', output: 'Sub-agent cancelled: cancelled', ok: true }), ev('main', { kind: 'tool_end', callId: 't2', name: 'task', output: 'news done', ok: true })]
       .reduce<Item[]>((s, e) => applyEvent(s, e as AgentEvent), [])

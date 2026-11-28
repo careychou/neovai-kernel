@@ -38,6 +38,13 @@ describe('tool rows', () => {
     expect(body).toContain('AAPL is up')
   })
 
+  it('a sub-agent with no steps yet says Waiting in queue… while queued, else Starting…', () => {
+    const task = (waiting?: boolean) => ({ kind: 'tool', callId: 't', name: 'task', args: '{"prompt":"p"}', agent: { id: 'a', name: 'general-purpose', mode: 'sync', status: 'running', items: [], ...(waiting === undefined ? {} : { waiting }) } }) as any
+    expect(renderToStaticMarkup(createElement(SubAgentBody, { t: task(true) }))).toContain('Waiting in queue…')
+    expect(renderToStaticMarkup(createElement(SubAgentBody, { t: task(false) }))).toContain('Starting…')
+    expect(renderToStaticMarkup(createElement(SubAgentBody, { t: task() }))).toContain('Starting…')
+  })
+
   it('shows a publish button next to attach only when the app gives onPublish', () => {
     const base = { value: '', onChange() {}, onSend() {} }
     expect(renderToStaticMarkup(createElement(Composer, base))).not.toContain('cv-publish')

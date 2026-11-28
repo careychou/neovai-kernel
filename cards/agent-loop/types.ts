@@ -56,6 +56,8 @@ export type AgentEvent =
   | { kind: 'tool_start'; agentId: string; callId: string; name: string; args: string }
   | { kind: 'tool_end'; agentId: string; callId: string; name: string; output: string; ok: boolean }
   | { kind: 'agent_end'; agentId: string; status: AgentStatus; finalText: string }
+  /** A sub-agent is waiting for a place (`waiting: true`) because `maxConcurrency` are already running, or has just got one. Sent only when it had to wait. */
+  | { kind: 'agent_wait'; agentId: string; waiting: boolean }
   | { kind: 'usage'; agentId: string; model?: string; prompt: number; completion: number; cached?: number; cacheWrite?: number }
   | { kind: 'error'; agentId: string; message: string }
   /**

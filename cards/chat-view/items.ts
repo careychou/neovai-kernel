@@ -20,6 +20,8 @@ export interface SubAgentView {
   description?: string
   mode: 'main' | 'sync' | 'background'
   status: AgentStatus
+  /** Waiting in queue for a place: `maxConcurrency` sub-agents are already running. */
+  waiting?: boolean
   items: Item[]
 }
 
@@ -86,10 +88,13 @@ export function applyEvent(items: Item[], e: AgentEvent): Item[] {
     const view: SubAgentView = { id: e.agentId, name: e.name, mode: e.mode, status: 'running', items: [], ...(e.description ? { description: e.description } : {}) }
     return updateTool(items, (t) => t.callId === e.callId, (t) => ({ ...t, agent: view })) ?? items
   }
+  if (e.kind === 'agent_wait') {
+    return updateTool(items, (t) => t.agent?.id === e.agentId, (t) => ({ ...t, agent: { ...t.agent!, waiting: e.waiting } })) ?? items
+  }
   const nested = updateTool(items, (t) => t.agent?.id === e.agentId, (t) => {
     const a = t.agent!
     const inner = applyEvent(a.items, e)
-    return e.kind === 'agent_end' ? { ...t, agent: { ...a, status: e.status, items: inner } } : inner === a.items ? t : { ...t, agent: { ...a, items: inner } }
+    return e.kind === 'agent_end' ? { ...t, agent: { ...a, status: e.status, waiting: false, items: inner } } : inner === a.items ? t : { ...t, agent: { ...a, items: inner } }
   })
   if (nested) return nested
   const last = items[items.length - 1]

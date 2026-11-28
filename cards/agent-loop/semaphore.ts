@@ -6,6 +6,9 @@ export class Semaphore {
   /** The current limit. */
   get limit() { return this.max }
 
+  /** True when an acquire now would have to wait. */
+  get full() { return this.active >= this.max }
+
   /** Changes the limit in place: raising it starts queued callers now, lowering it lets running ones finish. */
   setMax(n: number) {
     this.max = Math.max(1, n)

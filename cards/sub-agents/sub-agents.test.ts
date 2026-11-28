@@ -90,6 +90,30 @@ describe('sub-agents', () => {
     expect(done).toBe(10)
   })
 
+  it('says only the sub-agents past maxConcurrency are waiting, then that each got a place', async () => {
+    const { session, events } = setup((req) => {
+      if (isMain(req)) return toolResults(req).length ? say('ok') : call(...['a', 'b', 'c', 'd', 'e'].map((p): [string, unknown] => ['task', { prompt: p }]))
+      return say('x')
+    })
+    session.semaphore.setMax(3)
+    await session.send('go')
+    const waits = events.filter((e) => e.kind === 'agent_wait') as Array<{ agentId: string; waiting: boolean }>
+    expect(waits.filter((w) => w.waiting).length).toBe(2)
+    expect(waits.filter((w) => !w.waiting).length).toBe(2)
+    const started = events.filter((e) => e.kind === 'agent_start').map((e) => (e as { agentId: string }).agentId)
+    expect(waits.map((w) => w.agentId).every((id) => started.slice(3).includes(id))).toBe(true)
+  })
+
+  it('sends no waiting event while under maxConcurrency', async () => {
+    const { session, events } = setup((req) => {
+      if (isMain(req)) return toolResults(req).length ? say('ok') : call(['task', { prompt: 'a' }], ['task', { prompt: 'b' }])
+      return say('x')
+    })
+    session.semaphore.setMax(20)
+    await session.send('go')
+    expect(events.some((e) => e.kind === 'agent_wait')).toBe(false)
+  })
+
   it('cancels sub-agents still queued for a place when the user stops', async () => {
     // The running sub-agent waits in a tool (not a model call), so the main agent can still answer.
     const hang: ToolDef = { name: 'hang', description: 'Waits', parameters: { type: 'object', properties: {} }, run: (_a, ctx) => new Promise((_r, j) => { ctx.signal.addEventListener('abort', () => j(new Error('aborted')), { once: true }) }) }
