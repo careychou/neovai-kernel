@@ -100,11 +100,13 @@ describe('share as a merge request', () => {
   it('opens one with reviewers and squash, using the token as a header', async () => {
     const { fetch, calls } = mk({
       '/repository/branches/': { status: 200, body: {} }, 'state=opened': { status: 200, body: [] },
-      '/repository/compare': { status: 200, body: { commits: [{ id: 'x' }] } }, '/users?': { status: 200, body: [{ id: 7 }] },
-      '/merge_requests': { status: 201, body: { iid: 5, web_url: 'https://gitlab.com/grp/proj/-/merge_requests/5' } }
+      '/repository/compare': { status: 200, body: { commits: [{ id: 'x' }] } }, '/users?': { status: 200, body: [{ id: 3, username: 'carey2' }, { id: 7, username: 'Carey' }] },
+      '/merge_requests': { status: 201, body: { iid: 5, web_url: 'https://gitlab.com/grp/proj/-/merge_requests/5', reviewers: [{ username: 'Carey' }] } }
     })
     const r = await openMergeRequest({ ...base, reviewers: ['carey'], fetch })
-    expect(r).toMatchObject({ status: 'opened', iid: 5 })
+    expect(r).toMatchObject({ status: 'opened', iid: 5, reviewers: ['Carey'] })
+    expect(r.text).toContain('Reviewer: Carey.')
+    expect(calls.find((c) => c.url.includes('/users?'))!.url).toBe('https://gitlab.com/api/v4/users?username=carey')
     const post = calls.find((c) => c.method === 'POST')!
     expect(post.body).toMatchObject({ source_branch: 'user/ann', target_branch: 'main', reviewer_ids: [7], squash: true })
     expect(calls.every((c) => c.token === 'T' && !c.url.includes('T@'))).toBe(true)
@@ -121,6 +123,17 @@ describe('share as a merge request', () => {
     expect(post.body.title).toBe('Add owner column')
     expect(post.body.description).toContain('Why: BDMs asked.')
     expect(post.body.description).not.toContain('Merge main')
+  })
+
+  it('never takes a fuzzy first hit, and says when no reviewer was attached', async () => {
+    const { fetch, calls } = mk({
+      '/repository/branches/': { status: 200, body: {} }, 'state=opened': { status: 200, body: [] },
+      '/repository/compare': { status: 200, body: { commits: [{ title: 'x' }] } }, '/users?': { status: 200, body: [{ id: 3, username: 'someone-else' }] },
+      '/merge_requests': { status: 201, body: { iid: 8, web_url: 'u', reviewers: [] } }
+    })
+    const r = await openMergeRequest({ ...base, reviewers: ['carey'], fetch })
+    expect(calls.find((c) => c.method === 'POST')!.body.reviewer_ids).toBeUndefined()
+    expect(r.text).toMatch(/No reviewer was attached \(asked for carey; not found on GitLab: carey\)/)
   })
 
   it('reuses an open one, never opening a second', async () => {

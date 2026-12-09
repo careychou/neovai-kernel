@@ -25,6 +25,8 @@ export interface MergeRequestResult {
   text: string
   webUrl?: string
   iid?: number
+  /** Who GitLab attached as reviewer (read back, not assumed). */
+  reviewers?: string[]
 }
 
 /** host and URL-encoded project path from either kind of repository address. */
@@ -44,8 +46,8 @@ export async function openMergeRequest(o: MergeRequestOptions): Promise<MergeReq
   const target = o.target ?? 'main'
   const api = `https://${p.host}/api/v4/projects/${encodeURIComponent(p.path)}`
   const headers = { 'PRIVATE-TOKEN': o.token, 'Content-Type': 'application/json' }
-  const call = async (path: string, method = 'GET', body?: unknown) => {
-    const r = await f(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  const call = async (path: string, method = 'GET', body?: unknown, root = api) => {
+    const r = await f(`${root}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
     const text = await r.text()
     let json: any
     try { json = JSON.parse(text) } catch { json = undefined }
@@ -72,15 +74,23 @@ export async function openMergeRequest(o: MergeRequestOptions): Promise<MergeReq
   const title = o.title ?? (real.length === 1 ? real[0].title : `${o.branch}: ${real.length || commits.length} changes`) ?? o.branch
   const description = o.description ?? real.map((c) => (c.message ?? c.title ?? '').trim()).join('\n\n---\n\n').slice(0, 6000)
 
+  // Exact lookup on the instance's /users (the project's members search is a fuzzy match and returns other people).
+  // Only an exact username is accepted, never the first hit.
   const ids: number[] = []
+  const missing: string[] = []
   for (const name of o.reviewers ?? []) {
-    const u = await call(`/users?username=${encodeURIComponent(name)}`)
-    if (u.ok && Array.isArray(u.json) && u.json[0]?.id) ids.push(u.json[0].id)
+    const u = await call(`/users?username=${encodeURIComponent(name)}`, 'GET', undefined, `https://${p.host}/api/v4`)
+    const hit = u.ok && Array.isArray(u.json) ? u.json.find((x: { username?: string }) => x.username?.toLowerCase() === name.toLowerCase()) : undefined
+    if (hit?.id) ids.push(hit.id); else missing.push(name)
   }
   const made = await call('/merge_requests', 'POST', {
     source_branch: o.branch, target_branch: target, title, description,
     remove_source_branch: false, squash: true, ...(ids.length ? { reviewer_ids: ids } : {})
   })
   if (!made.ok) return { status: 'failed', text: why(made) }
-  return { status: 'opened', text: `Opened merge request !${made.json.iid} for review.`, webUrl: made.json.web_url, iid: made.json.iid }
+  // Say who GitLab actually attached: it drops a reviewer who can't review (for example the author on some plans).
+  const got: string[] = Array.isArray(made.json.reviewers) ? made.json.reviewers.map((x: { username: string }) => x.username) : []
+  const asked = o.reviewers ?? []
+  const who = got.length ? `Reviewer: ${got.join(', ')}.` : asked.length ? `No reviewer was attached (asked for ${asked.join(', ')}${missing.length ? `; not found on GitLab: ${missing.join(', ')}` : ''}). Add one on the merge request.` : ''
+  return { status: 'opened', text: `Opened merge request !${made.json.iid} for review. ${who}`.trim(), webUrl: made.json.web_url, iid: made.json.iid, reviewers: got }
 }
