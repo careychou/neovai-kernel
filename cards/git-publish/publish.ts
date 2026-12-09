@@ -15,6 +15,11 @@ export interface Mirror {
   to: string
   /** Globs relative to `from` to leave out; `**` spans folders, `*` stays in one, a leading `!` keeps a path back. */
   exclude?: string[]
+  /** Copy only these paths (relative to `from`) and delete nothing unless it is listed in `remove`. Without it the
+   * whole folder is mirrored, including deleting repo files that are gone from `from`. */
+  only?: string[]
+  /** Paths (relative to `to`) to delete when `only` is set. */
+  remove?: string[]
 }
 
 export interface PublishOptions {
@@ -25,6 +30,9 @@ export interface PublishOptions {
   url?: string
   /** The branch to update with `url`; the remote's default branch when omitted. */
   branch?: string
+  /** With `url` and `branch`: when the branch does not exist yet it starts from this one (e.g. 'main'). When it does
+   * exist and `base` has moved on, `base` is merged into it first; a conflict stops the run and names the files. */
+  base?: string
   /** Copy an edited folder into the repo first: new and changed files are copied, removed ones deleted. */
   mirror?: Mirror
   /** Commit message; a short one naming the changed folders is made when omitted. */
@@ -107,7 +115,7 @@ function files(root: string, globs: string[], rel = ''): string[] {
 /** Makes `to` match `from` for every file the globs keep. Returns the paths copied and removed. */
 export function mirrorFolder(m: Mirror): { copied: string[]; removed: string[] } {
   const ex = m.exclude ?? []
-  const src = files(m.from, ex)
+  const src = m.only ? m.only.filter((f) => !excluded(f, ex) && fs.existsSync(path.join(m.from, f))) : files(m.from, ex)
   const have = new Set(src)
   const copied: string[] = []
   for (const f of src) {
@@ -119,7 +127,7 @@ export function mirrorFolder(m: Mirror): { copied: string[]; removed: string[] }
     fs.copyFileSync(a, b)
     copied.push(f)
   }
-  const removed = files(m.to, ex).filter((f) => !have.has(f))
+  const removed = (m.only ? (m.remove ?? []).filter((f) => !excluded(f, ex) && fs.existsSync(path.join(m.to, f))) : files(m.to, ex).filter((f) => !have.has(f)))
   for (const f of removed) fs.rmSync(path.join(m.to, f))
   return { copied, removed }
 }
@@ -217,13 +225,58 @@ export async function publish(o: PublishOptions): Promise<PublishResult> {
   if (!o.url) return publishIn(o.repo ?? '', o, step, finish, run, remote)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-'))
   try {
-    const args = ['clone', '-q', '--depth', '1', ...(o.branch ? ['--branch', o.branch] : []), o.url, tmp]
-    const c = await step('Download the repository', `git clone --depth 1 ${o.branch ? `--branch ${o.branch} ` : ''}${o.url}`, async () => {
+    const branchMode = !!(o.branch && o.base && o.branch !== o.base)
+    let startFrom = o.branch
+    let create = false
+    if (branchMode) {
+      const has = await run('git', ['ls-remote', '--exit-code', '--heads', o.url, o.branch!], os.tmpdir())
+      if (has.code !== 0) { startFrom = o.base; create = true }
+    }
+    const args = ['clone', '-q', ...(branchMode ? [] : ['--depth', '1']), ...(startFrom ? ['--branch', startFrom] : []), o.url, tmp]
+    const c = await step('Download the repository', `git clone ${branchMode ? '' : '--depth 1 '}${startFrom ? `--branch ${startFrom} ` : ''}${o.url}`, async () => {
       const r = await run('git', args, os.tmpdir())
       return { ok: r.code === 0, output: r.out || `Downloaded into a temporary folder.` }
     })
     if (!c.ok) return finish('failed', "I couldn't download the repository. Open the step for git's reason (address, access or network).")
-    return await publishIn(tmp, o, step, finish, run, remote)
+    let force = false
+    if (branchMode) {
+      const g = (...a: string[]) => run('git', a, tmp)
+      if (create) {
+        const b = await step(`Start your branch ${o.branch} from ${o.base}`, `git checkout -b ${o.branch}`, async () => {
+          const r = await g('checkout', '-b', o.branch!)
+          return { ok: r.code === 0, output: r.out || `Created ${o.branch}.` }
+        })
+        if (!b.ok) return finish('failed', "I couldn't create your branch.")
+      } else {
+        // A branch whose every change is already on base (its MR was squash-merged) restarts from base, so the
+        // next commit never conflicts with work that has landed. Nothing is lost: base already holds those files.
+        await g('fetch', '-q', 'origin', o.base!)
+        const mb = (await g('merge-base', 'HEAD', `origin/${o.base}`)).out.trim()
+        const mine = mb ? (await g('diff', '--name-only', mb, 'HEAD')).out.split('\n').filter(Boolean) : []
+        let landed = !!mb
+        for (const f of mine) if ((await g('diff', '--quiet', `origin/${o.base}`, 'HEAD', '--', f)).code !== 0) { landed = false; break }
+        if (landed && (await g('rev-parse', 'HEAD')).out.trim() !== (await g('rev-parse', `origin/${o.base}`)).out.trim()) {
+          const r = await step(`Restart your branch from ${o.base}`, `git checkout -B ${o.branch} origin/${o.base}`, async () => {
+            const x = await g('checkout', '-q', '-B', o.branch!, `origin/${o.base}`)
+            return { ok: x.code === 0, output: x.out || `Your earlier changes are already in ${o.base}, so ${o.branch} starts fresh from it.` }
+          })
+          if (!r.ok) return finish('failed', "I couldn't restart your branch from main.")
+          force = true
+        }
+      }
+      if (!create && !force) {
+        const m = await step(`Bring ${o.base} into your branch`, `git merge origin/${o.base}`, async () => {
+          await g('fetch', '-q', 'origin', o.base!)
+          const r = await g('merge', '--no-edit', '-m', `Merge ${o.base} into ${o.branch}`, `origin/${o.base}`)
+          if (r.code === 0) return { ok: true, output: r.out || 'Up to date.' }
+          const conflicted = (await g('diff', '--name-only', '--diff-filter=U')).out.split('\n').filter(Boolean)
+          await g('merge', '--abort')
+          return { ok: false, output: `Conflict in: ${conflicted.join(', ') || 'unknown files'}` }
+        })
+        if (!m.ok) return finish('failed', `${o.base} changed the same files as your earlier commits, so I stopped without changing anything. ${m.output}`)
+      }
+    }
+    return await publishIn(tmp, o, step, finish, run, remote, force)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -232,7 +285,7 @@ export async function publish(o: PublishOptions): Promise<PublishResult> {
 type Step = (intent: string, command: string, fn: () => Promise<{ ok: boolean; output: string }>) => Promise<{ ok: boolean; output: string }>
 type Finish = (status: PublishResult['status'], text: string, commit?: string) => PublishResult
 
-async function publishIn(repo: string, o: PublishOptions, step: Step, finish: Finish, run: Runner, remote: string): Promise<PublishResult> {
+async function publishIn(repo: string, o: PublishOptions, step: Step, finish: Finish, run: Runner, remote: string, restarted = false): Promise<PublishResult> {
   const git = (...args: string[]) => run('git', args, repo)
 
   const top = o.url ? { ok: true, output: repo } : await step('Find the repository', 'git rev-parse --show-toplevel', async () => {
@@ -292,14 +345,15 @@ async function publishIn(repo: string, o: PublishOptions, step: Step, finish: Fi
 
   if (o.push === false) return changes.length ? finish('committed', `Saved ${changes.length} changed file${changes.length === 1 ? '' : 's'} as commit ${commit}.`, commit) : finish('nothing', 'Nothing to publish: everything is already committed.')
 
-  let ahead = changes.length > 0
+  let ahead = changes.length > 0 || restarted
   if (!ahead) {
     const s = await git('status', '-sb')
     ahead = /\[ahead \d+/.test(s.out.split('\n')[0] ?? '') || !/\.\.\./.test(s.out.split('\n')[0] ?? '')
     if (!ahead) return finish('nothing', 'Nothing to publish: the repository already matches the app.')
   }
   const p = await step('Push to the remote repository', `git push ${remote} HEAD`, async () => {
-    const r = await git('push', remote, 'HEAD')
+    // A restarted branch only drops commits that main already holds, so replacing the remote one is safe.
+    const r = await git('push', ...(restarted ? ['--force-with-lease'] : []), remote, 'HEAD')
     return { ok: r.code === 0, output: r.out }
   })
   if (!p.ok) return finish('failed', o.url
